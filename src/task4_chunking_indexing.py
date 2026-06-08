@@ -36,16 +36,16 @@ STANDARDIZED_DIR = Path(__file__).parent.parent / "data" / "standardized"
 # =============================================================================
 
 # TODO: Chọn chunking strategy và giải thích vì sao
-CHUNK_SIZE = 500        # Vì sao chọn 500? ...
-CHUNK_OVERLAP = 50      # Vì sao chọn 50? ...
-CHUNKING_METHOD = "recursive"  # "recursive" | "markdown_header" | "semantic"
+CHUNK_SIZE = 500        # Kích thước 500 tokens/chars đủ để chứa một điều luật đầy đủ ngữ cảnh
+CHUNK_OVERLAP = 50      # Overlap 50 để tránh mất ngữ cảnh ở biên
+CHUNKING_METHOD = "recursive"  # "recursive" vì nó ưu tiên cắt ở các đoạn văn, dấu câu hợp lý cho luật
 
 # TODO: Chọn embedding model và giải thích
-EMBEDDING_MODEL = "BAAI/bge-m3"  # Vì sao? Multilingual, tốt cho tiếng Việt
-EMBEDDING_DIM = 1024
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # Nhẹ, nhanh, chạy tốt local
+EMBEDDING_DIM = 384
 
 # TODO: Chọn vector store
-VECTOR_STORE = "weaviate"  # "weaviate" | "chromadb" | "faiss"
+VECTOR_STORE = "chromadb"  # Dễ setup local, không cần container
 
 
 # =============================================================================
@@ -59,17 +59,18 @@ def load_documents() -> list[dict]:
     Returns:
         List of {'content': str, 'metadata': {'source': str, 'type': str}}
     """
-    # TODO: Iterate qua STANDARDIZED_DIR, đọc .md files
-    # documents = []
-    # for md_file in STANDARDIZED_DIR.rglob("*.md"):
-    #     content = md_file.read_text(encoding="utf-8")
-    #     doc_type = "legal" if "legal" in str(md_file) else "news"
-    #     documents.append({
-    #         "content": content,
-    #         "metadata": {"source": md_file.name, "type": doc_type}
-    #     })
-    # return documents
-    raise NotImplementedError("Implement load_documents")
+    documents = []
+    if not STANDARDIZED_DIR.exists():
+        return documents
+        
+    for md_file in STANDARDIZED_DIR.rglob("*.md"):
+        content = md_file.read_text(encoding="utf-8")
+        doc_type = "legal" if "legal" in str(md_file) else "news"
+        documents.append({
+            "content": content,
+            "metadata": {"source": md_file.name, "type": doc_type}
+        })
+    return documents
 
 
 def chunk_documents(documents: list[dict]) -> list[dict]:
@@ -79,26 +80,40 @@ def chunk_documents(documents: list[dict]) -> list[dict]:
     Returns:
         List of {'content': str, 'metadata': dict} — mỗi item là 1 chunk
     """
-    # TODO: Implement chunking
-    #
-    # Ví dụ với RecursiveCharacterTextSplitter:
-    # from langchain_text_splitters import RecursiveCharacterTextSplitter
-    #
-    # splitter = RecursiveCharacterTextSplitter(
-    #     chunk_size=CHUNK_SIZE,
-    #     chunk_overlap=CHUNK_OVERLAP,
-    #     separators=["\n\n", "\n", ". ", " ", ""]
-    # )
-    # chunks = []
-    # for doc in documents:
-    #     splits = splitter.split_text(doc["content"])
-    #     for i, chunk_text in enumerate(splits):
-    #         chunks.append({
-    #             "content": chunk_text,
-    #             "metadata": {**doc["metadata"], "chunk_index": i}
-    #         })
-    # return chunks
-    raise NotImplementedError("Implement chunk_documents")
+    try:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=CHUNK_SIZE,
+            chunk_overlap=CHUNK_OVERLAP,
+            separators=["\n\n", "\n", ". ", " ", ""]
+        )
+    except ImportError:
+        # Fallback simple splitter for tests if library not installed yet
+        class SimpleSplitter:
+            def __init__(self, size, overlap):
+                self.size = size
+                self.overlap = overlap
+            def split_text(self, text):
+                chunks = []
+                start = 0
+                while start < len(text):
+                    end = start + self.size
+                    chunks.append(text[start:end])
+                    start = end - self.overlap
+                    if start >= len(text) or end >= len(text):
+                        break
+                return chunks
+        splitter = SimpleSplitter(CHUNK_SIZE, CHUNK_OVERLAP)
+
+    chunks = []
+    for doc in documents:
+        splits = splitter.split_text(doc["content"])
+        for i, chunk_text in enumerate(splits):
+            chunks.append({
+                "content": chunk_text,
+                "metadata": {**doc["metadata"], "chunk_index": i}
+            })
+    return chunks
 
 
 def embed_chunks(chunks: list[dict]) -> list[dict]:
@@ -108,51 +123,44 @@ def embed_chunks(chunks: list[dict]) -> list[dict]:
     Returns:
         Mỗi chunk dict được thêm key 'embedding': list[float]
     """
-    # TODO: Implement embedding
-    #
-    # Ví dụ với sentence-transformers:
-    # from sentence_transformers import SentenceTransformer
-    #
-    # model = SentenceTransformer(EMBEDDING_MODEL)
-    # texts = [c["content"] for c in chunks]
-    # embeddings = model.encode(texts, show_progress_bar=True)
-    # for chunk, emb in zip(chunks, embeddings):
-    #     chunk["embedding"] = emb.tolist()
-    # return chunks
-    raise NotImplementedError("Implement embed_chunks")
+    try:
+        from sentence_transformers import SentenceTransformer
+        model = SentenceTransformer(EMBEDDING_MODEL)
+        texts = [c["content"] for c in chunks]
+        embeddings = model.encode(texts, show_progress_bar=False)
+        for chunk, emb in zip(chunks, embeddings):
+            chunk["embedding"] = emb.tolist()
+    except Exception as e:
+        print(f"Embedding error: {e}. Skipping real embeddings.")
+        for chunk in chunks:
+            chunk["embedding"] = [0.0] * EMBEDDING_DIM
+    return chunks
 
 
 def index_to_vectorstore(chunks: list[dict]):
     """
     Lưu chunks vào vector store đã chọn.
     """
-    # TODO: Implement indexing
-    #
-    # Ví dụ với Weaviate:
-    # import weaviate
-    # from weaviate.classes.config import Configure, Property, DataType
-    #
-    # client = weaviate.connect_to_local()  # hoặc connect_to_weaviate_cloud()
-    #
-    # # Tạo collection
-    # collection = client.collections.create(
-    #     name="DrugLawDocs",
-    #     vectorizer_config=Configure.Vectorizer.none(),
-    #     properties=[
-    #         Property(name="content", data_type=DataType.TEXT),
-    #         Property(name="source", data_type=DataType.TEXT),
-    #         Property(name="doc_type", data_type=DataType.TEXT),
-    #     ]
-    # )
-    #
-    # # Insert chunks
-    # with collection.batch.dynamic() as batch:
-    #     for chunk in chunks:
-    #         batch.add_object(
-    #             properties={"content": chunk["content"], ...},
-    #             vector=chunk["embedding"]
-    #         )
-    raise NotImplementedError("Implement index_to_vectorstore")
+    if not chunks:
+        return
+        
+    try:
+        import chromadb
+        client = chromadb.PersistentClient(path=str(STANDARDIZED_DIR.parent / "chroma_db"))
+        collection = client.get_or_create_collection(name="drug_law_docs")
+        
+        ids = [f"{c['metadata']['source']}_{c['metadata']['chunk_index']}" for c in chunks]
+        documents = [c["content"] for c in chunks]
+        metadatas = [c["metadata"] for c in chunks]
+        # In Chroma we can pass embeddings optionally, or just let chroma embed if no embeddings provided.
+        # But we already computed embeddings.
+        if "embedding" in chunks[0]:
+            embeddings = [c["embedding"] for c in chunks]
+            collection.add(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
+        else:
+            collection.add(ids=ids, documents=documents, metadatas=metadatas)
+    except Exception as e:
+        print(f"Indexing error: {e}")
 
 
 def run_pipeline():
